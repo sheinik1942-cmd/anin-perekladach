@@ -400,7 +400,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   var setupLevel = 0;
   var retries = 0;
   var resumeHandle = null;
-  var inCtx = null, outCtx = null, micStream = null, srcNode = null, micNode = null, muteNode = null;
+  var inCtx = null, outCtx = null, outGain = null, outComp = null, micStream = null, srcNode = null, micNode = null, muteNode = null;
   var pending = [], pendingLen = 0;
   var nextTime = 0;
   var sources = new Set();
@@ -611,7 +611,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     buf.copyToChannel(f, 0);
     var s = outCtx.createBufferSource();
     s.buffer = buf;
-    s.connect(outCtx.destination);
+    s.connect(outGain || outCtx.destination);
     var now = outCtx.currentTime;
     if (nextTime < now + 0.02) nextTime = now + 0.05;
     s.start(nextTime);
@@ -667,8 +667,21 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     await inCtx.resume();
     await outCtx.resume();
 
+    outGain = outCtx.createGain();
+    outGain.gain.value = 3.0;
+    outComp = outCtx.createDynamicsCompressor();
+    outComp.threshold.value = -2;
+    outComp.knee.value = 6;
+    outComp.ratio.value = 12;
+    outComp.attack.value = 0.003;
+    outComp.release.value = 0.15;
+    outGain.connect(outComp);
+    outComp.connect(outCtx.destination);
+
+    var useEchoCancel = !els.speaker.checked;
+
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      audio: { channelCount: 1, echoCancellation: useEchoCancel, noiseSuppression: true, autoGainControl: true }
     });
 
     srcNode = inCtx.createMediaStreamSource(micStream);
@@ -917,9 +930,11 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { if (muteNode) muteNode.disconnect(); } catch (e) {}
     if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
     stopPlayback();
+    try { if (outGain) outGain.disconnect(); } catch (e) {}
+    try { if (outComp) outComp.disconnect(); } catch (e) {}
     try { if (inCtx) inCtx.close(); } catch (e) {}
     try { if (outCtx) outCtx.close(); } catch (e) {}
-    inCtx = outCtx = micStream = srcNode = micNode = muteNode = null;
+    inCtx = outCtx = outGain = outComp = micStream = srcNode = micNode = muteNode = null;
     pending = []; pendingLen = 0; cur = null; resumeHandle = null;
     try { if (wakeLock) wakeLock.release(); } catch (e) {}
     wakeLock = null;
