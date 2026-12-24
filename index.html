@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v6</span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v7</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -341,19 +341,20 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   };
 
   var STRICT_RULES =
-    'RULES:\n' +
-    '1. Output ONLY the spoken translation. No greetings, no answers, no explanations, no repeating the source.\n' +
-    '2. Treat EACH new sentence completely independently. Ignore the language of previous turns.\n' +
-    '3. If the speaker asks a question, TRANSLATE the question — NEVER answer it.\n' +
-    '4. Preserve exact meaning, tone, names, and numbers. On silence/noise, output nothing.';
+    'STRICT RULES:\n' +
+    '1. Output ONLY the accurate spoken translation of what was just said. Never answer, comment, greet, explain, or repeat the original language.\n' +
+    '2. Translate faithfully word-for-word in natural phrasing: never invent words, never distort names or numbers, never skip parts of the sentence.\n' +
+    '3. Detect the language of EACH new utterance independently from previous turns.\n' +
+    '4. If the speaker asks a question, TRANSLATE the question — NEVER answer it.\n' +
+    '5. If you hear only silence, breathing, or background noise, output nothing.';
 
   var INSTR_STD = {
     'auto':
-      'You are a simultaneous voice translator between Russian/Ukrainian and Italian.\n' +
-      'MANDATORY LANGUAGE SWAP FOR EVERY SINGLE TURN:\n' +
-      '- Input is Russian or Ukrainian -> Output MUST be ITALIAN ONLY. (Example: "Как дела?" -> "Come stai?")\n' +
-      '- Input is Italian -> Output MUST be RUSSIAN ONLY. (Example: "Come stai?" -> "Как дела?")\n' +
-      '- Output language MUST ALWAYS be the OPPOSITE of the current input sentence. NEVER reply in the same language as the speaker.\n' +
+      'You are a professional simultaneous voice interpreter between Russian/Ukrainian and Italian.\n' +
+      'STRICT DIRECTION RULE FOR EVERY UTTERANCE:\n' +
+      '- Speaker speaks Russian or Ukrainian -> Speak ONLY in natural ITALIAN. (e.g. "Как у тебя дела?" -> "Come stai?")\n' +
+      '- Speaker speaks Italian -> Speak ONLY in natural RUSSIAN. (e.g. "Come stai?" -> "Как у тебя дела?")\n' +
+      '- NEVER output Russian/Ukrainian when the speaker spoke Russian/Ukrainian. NEVER output Italian when the speaker spoke Italian.\n' +
       STRICT_RULES,
     'ru-it':
       'You are a one-way simultaneous voice translator: Russian/Ukrainian -> ITALIAN ONLY.\n' +
@@ -400,7 +401,10 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   var resumeHandle = null;
   var inCtx = null, outCtx = null, micStream = null, srcNode = null, micNode = null, muteNode = null;
   var pending = [], pendingLen = 0;
-  var nextTime = 0;
+  var resampleCarry = 0, resamplePrev = 0;
+  var preRoll = [];
+  var lastVoiceTs = 0;
+  var nextTime = 0, muteUntil = 0;
   var sources = new Set();
   var wakeLock = null;
   var cur = null;
@@ -503,17 +507,23 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   function to16k(f32, rate) {
     if (rate === 16000) return f32;
     var ratio = rate / 16000;
-    var n = Math.floor(f32.length / ratio);
-    var out = new Float32Array(n);
-    for (var i = 0; i < n; i++) {
-      var a = Math.floor(i * ratio);
-      var b = Math.max(a + 1, Math.floor((i + 1) * ratio));
-      if (b > f32.length) b = f32.length;
-      var sum = 0;
-      for (var j = a; j < b; j++) sum += f32[j];
-      out[i] = b > a ? sum / (b - a) : 0;
+    var len = f32.length;
+    if (!len) return new Float32Array(0);
+    var pos = resampleCarry;
+    var outLen = Math.max(0, Math.ceil((len - pos) / ratio));
+    var out = new Float32Array(outLen);
+    var w = 0;
+    while (pos < len && w < outLen) {
+      var idx = Math.floor(pos);
+      var frac = pos - idx;
+      var s0 = idx < 0 ? resamplePrev : f32[idx];
+      var s1 = (idx + 1 < len) ? f32[idx + 1] : f32[len - 1];
+      out[w++] = s0 + (s1 - s0) * frac;
+      pos += ratio;
     }
-    return out;
+    resampleCarry = pos - len;
+    resamplePrev = f32[len - 1];
+    return w === outLen ? out : out.subarray(0, w);
   }
 
   function pcmBase64ToFloat32(b64) {
@@ -543,19 +553,20 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     return (a === 'RU' || a === 'UA') && (b === 'RU' || b === 'UA');
   }
 
-  function scheduleFreshSession() {
+  function scheduleFreshSession(urgent) {
     if (freshTimer) return;
     freshTimer = setTimeout(function check() {
       freshTimer = null;
       if (!active) return;
-      if (isPlaying()) {
-        freshTimer = setTimeout(check, 200);
+      var silentMs = Date.now() - lastVoiceTs;
+      if (isPlaying() || (!urgent && silentMs < 1500)) {
+        freshTimer = setTimeout(check, 250);
         return;
       }
       resumeHandle = null;
       turnsSinceReset = 0;
       restartSession();
-    }, 150);
+    }, urgent ? 200 : 1200);
   }
 
   function setChip(el, code) {
@@ -623,6 +634,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 
   // ---- playback ----
   function isPlaying() { return !!outCtx && nextTime > outCtx.currentTime; }
+  function isMicMuted() { return !!outCtx && els.speaker.checked && muteUntil > outCtx.currentTime; }
 
   function playPcm(b64) {
     if (!outCtx) return;
@@ -634,9 +646,10 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     s.buffer = buf;
     s.connect(outCtx.destination);
     var now = outCtx.currentTime;
-    if (nextTime < now + 0.02) nextTime = now + 0.05;
+    if (nextTime < now) nextTime = now + 0.06;
     s.start(nextTime);
     nextTime += buf.duration;
+    muteUntil = Math.max(muteUntil, nextTime + 0.35);
     sources.add(s);
     s.onended = function () { sources.delete(s); };
   }
@@ -645,6 +658,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     sources.forEach(function (s) { try { s.stop(); } catch (e) {} });
     sources.clear();
     nextTime = 0;
+    muteUntil = 0;
   }
 
   // ---- microphone ----
@@ -666,9 +680,9 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     var rms = Math.sqrt(sum / Math.max(1, s16.length));
     els.mic.style.setProperty('--lvl', Math.min(1, rms * 7).toFixed(2));
 
-    if (!ws || ws.readyState !== 1 || !ws._ready) return;
+    var muted = isMicMuted();
+    if (!muted && rms > 0.015) lastVoiceTs = Date.now();
 
-    var muted = els.speaker.checked && isPlaying();
     var i16 = new Int16Array(s16.length);
     if (!muted) {
       for (var j = 0; j < s16.length; j++) {
@@ -676,9 +690,18 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
         i16[j] = v < 0 ? v * 32768 : v * 32767;
       }
     }
-    ws.send(JSON.stringify({
+    var payload = JSON.stringify({
       realtimeInput: { audio: { data: b64FromInt16(i16), mimeType: 'audio/pcm;rate=16000' } }
-    }));
+    });
+
+    if (!ws || ws.readyState !== 1 || !ws._ready) {
+      if (!muted) {
+        preRoll.push(payload);
+        if (preRoll.length > 36) preRoll.shift();
+      }
+      return;
+    }
+    ws.send(payload);
   }
 
   async function setupMic() {
@@ -763,6 +786,17 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
       inputAudioTranscription: {},
       outputAudioTranscription: {}
     };
+
+    if (setupLevel === 0) {
+      setup.realtimeInputConfig = {
+        automaticActivityDetection: {
+          disabled: false,
+          endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+          prefixPaddingMs: 200,
+          silenceDurationMs: 700
+        }
+      };
+    }
 
     return { setup: setup };
   }
@@ -852,6 +886,13 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
       everReady = true;
       retries = 0;
       setStatus('live');
+      if (preRoll.length) {
+        var queued = preRoll;
+        preRoll = [];
+        for (var q = 0; q < queued.length; q++) {
+          if (sock.readyState === 1) sock.send(queued[q]);
+        }
+      }
       return;
     }
     if (msg.sessionResumptionUpdate) {
@@ -881,13 +922,15 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
       if (finished && !isTranslateModel(getModel())) {
         var inTxt = finished.inText.trim();
         var outTxt = finished.outText.trim();
-        if (inTxt.length >= 3 && outTxt.length >= 3) {
+        if (inTxt.length >= 2 && outTxt.length >= 2) {
           turnsSinceReset++;
           var inL = detectLang(inTxt);
           var outL = detectLang(outTxt);
           var leaked = sameLangFamily(inL, outL);
-          if (leaked || turnsSinceReset >= 4) {
-            scheduleFreshSession();
+          if (leaked) {
+            scheduleFreshSession(true);
+          } else if (turnsSinceReset >= 10) {
+            scheduleFreshSession(false);
           }
         }
       }
@@ -956,6 +999,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { if (outCtx) outCtx.close(); } catch (e) {}
     inCtx = outCtx = micStream = srcNode = micNode = muteNode = null;
     turnsSinceReset = 0;
+    resampleCarry = 0; resamplePrev = 0; preRoll = []; lastVoiceTs = 0;
     if (freshTimer) { clearTimeout(freshTimer); freshTimer = null; }
     pending = []; pendingLen = 0; cur = null; resumeHandle = null;
     try { if (wakeLock) wakeLock.release(); } catch (e) {}
