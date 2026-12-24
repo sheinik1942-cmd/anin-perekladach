@@ -1,4 +1,4 @@
-const CACHE_NAME = 'anin-perekladach-v4';
+const CACHE_NAME = 'anin-perekladach-v5';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
