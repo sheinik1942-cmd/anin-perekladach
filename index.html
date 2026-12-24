@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v2</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -668,20 +668,20 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     await outCtx.resume();
 
     outGain = outCtx.createGain();
-    outGain.gain.value = 3.0;
+    outGain.gain.value = 4.0;
     outComp = outCtx.createDynamicsCompressor();
-    outComp.threshold.value = -2;
-    outComp.knee.value = 6;
-    outComp.ratio.value = 12;
+    outComp.threshold.value = -14;
+    outComp.knee.value = 12;
+    outComp.ratio.value = 8;
     outComp.attack.value = 0.003;
-    outComp.release.value = 0.15;
+    outComp.release.value = 0.12;
     outGain.connect(outComp);
     outComp.connect(outCtx.destination);
 
-    var useEchoCancel = !els.speaker.checked;
+    var useVoiceFx = !els.speaker.checked;
 
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: useEchoCancel, noiseSuppression: true, autoGainControl: true }
+      audio: { channelCount: 1, echoCancellation: useVoiceFx, noiseSuppression: useVoiceFx, autoGainControl: useVoiceFx }
     });
 
     srcNode = inCtx.createMediaStreamSource(micStream);
@@ -1035,7 +1035,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     els.modelCustom.value = savedModel;
   }
 
-  els.speaker.checked = LS.get('gt_speaker') === '1';
+  els.speaker.checked = LS.get('gt_speaker') !== '0';
 
   var savedMode = LS.get('gt_mode') || 'auto';
   var initRadio = document.querySelector('input[name="mode"][value="' + savedMode + '"]');
