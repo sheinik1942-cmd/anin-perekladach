@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v4</span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v5</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -400,7 +400,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   var setupLevel = 0;
   var retries = 0;
   var resumeHandle = null;
-  var inCtx = null, outCtx = null, outGain = null, outNodes = [], micStream = null, srcNode = null, micNode = null, muteNode = null;
+  var inCtx = null, outCtx = null, micStream = null, srcNode = null, micNode = null, muteNode = null;
   var pending = [], pendingLen = 0;
   var nextTime = 0;
   var sources = new Set();
@@ -611,7 +611,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     buf.copyToChannel(f, 0);
     var s = outCtx.createBufferSource();
     s.buffer = buf;
-    s.connect(outGain || outCtx.destination);
+    s.connect(outCtx.destination);
     var now = outCtx.currentTime;
     if (nextTime < now + 0.02) nextTime = now + 0.05;
     s.start(nextTime);
@@ -666,18 +666,6 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { outCtx = new AC({ sampleRate: 24000 }); } catch (e) { outCtx = new AC(); }
     await inCtx.resume();
     await outCtx.resume();
-
-    outGain = outCtx.createGain();
-    outGain.gain.value = 1.6;
-    var outComp = outCtx.createDynamicsCompressor();
-    outComp.threshold.value = -6;
-    outComp.knee.value = 12;
-    outComp.ratio.value = 4;
-    outComp.attack.value = 0.005;
-    outComp.release.value = 0.15;
-    outGain.connect(outComp);
-    outComp.connect(outCtx.destination);
-    outNodes = [outGain, outComp];
 
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
@@ -929,11 +917,9 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { if (muteNode) muteNode.disconnect(); } catch (e) {}
     if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
     stopPlayback();
-    for (var ni = 0; ni < outNodes.length; ni++) { try { outNodes[ni].disconnect(); } catch (e) {} }
-    outNodes = [];
     try { if (inCtx) inCtx.close(); } catch (e) {}
     try { if (outCtx) outCtx.close(); } catch (e) {}
-    inCtx = outCtx = outGain = micStream = srcNode = micNode = muteNode = null;
+    inCtx = outCtx = micStream = srcNode = micNode = muteNode = null;
     pending = []; pendingLen = 0; cur = null; resumeHandle = null;
     try { if (wakeLock) wakeLock.release(); } catch (e) {}
     wakeLock = null;
