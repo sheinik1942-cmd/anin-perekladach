@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v3</span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v4</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -668,43 +668,19 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     await outCtx.resume();
 
     outGain = outCtx.createGain();
-    outGain.gain.value = 2.5;
-    var outHp = outCtx.createBiquadFilter();
-    outHp.type = 'highpass';
-    outHp.frequency.value = 120;
-    var outPres = outCtx.createBiquadFilter();
-    outPres.type = 'peaking';
-    outPres.frequency.value = 2500;
-    outPres.Q.value = 1.0;
-    outPres.gain.value = 4.0;
+    outGain.gain.value = 1.6;
     var outComp = outCtx.createDynamicsCompressor();
-    outComp.threshold.value = -24;
+    outComp.threshold.value = -6;
     outComp.knee.value = 12;
-    outComp.ratio.value = 6;
-    outComp.attack.value = 0.003;
-    outComp.release.value = 0.12;
-    var outMakeup = outCtx.createGain();
-    outMakeup.gain.value = 3.5;
-    var outLimit = outCtx.createWaveShaper();
-    var curve = new Float32Array(2048);
-    for (var ci = 0; ci < 2048; ci++) {
-      var cx = (ci * 2) / 2047 - 1;
-      curve[ci] = Math.tanh(cx * 2.2) * 0.98;
-    }
-    outLimit.curve = curve;
-    outLimit.oversample = '2x';
-    outGain.connect(outHp);
-    outHp.connect(outPres);
-    outPres.connect(outComp);
-    outComp.connect(outMakeup);
-    outMakeup.connect(outLimit);
-    outLimit.connect(outCtx.destination);
-    outNodes = [outGain, outHp, outPres, outComp, outMakeup, outLimit];
-
-    var useVoiceFx = !els.speaker.checked;
+    outComp.ratio.value = 4;
+    outComp.attack.value = 0.005;
+    outComp.release.value = 0.15;
+    outGain.connect(outComp);
+    outComp.connect(outCtx.destination);
+    outNodes = [outGain, outComp];
 
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: useVoiceFx, noiseSuppression: useVoiceFx, autoGainControl: useVoiceFx }
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
 
     srcNode = inCtx.createMediaStreamSource(micStream);
