@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v2</span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v3</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -400,7 +400,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   var setupLevel = 0;
   var retries = 0;
   var resumeHandle = null;
-  var inCtx = null, outCtx = null, outGain = null, outComp = null, micStream = null, srcNode = null, micNode = null, muteNode = null;
+  var inCtx = null, outCtx = null, outGain = null, outNodes = [], micStream = null, srcNode = null, micNode = null, muteNode = null;
   var pending = [], pendingLen = 0;
   var nextTime = 0;
   var sources = new Set();
@@ -668,15 +668,38 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     await outCtx.resume();
 
     outGain = outCtx.createGain();
-    outGain.gain.value = 4.0;
-    outComp = outCtx.createDynamicsCompressor();
-    outComp.threshold.value = -14;
+    outGain.gain.value = 2.5;
+    var outHp = outCtx.createBiquadFilter();
+    outHp.type = 'highpass';
+    outHp.frequency.value = 120;
+    var outPres = outCtx.createBiquadFilter();
+    outPres.type = 'peaking';
+    outPres.frequency.value = 2500;
+    outPres.Q.value = 1.0;
+    outPres.gain.value = 4.0;
+    var outComp = outCtx.createDynamicsCompressor();
+    outComp.threshold.value = -24;
     outComp.knee.value = 12;
-    outComp.ratio.value = 8;
+    outComp.ratio.value = 6;
     outComp.attack.value = 0.003;
     outComp.release.value = 0.12;
-    outGain.connect(outComp);
-    outComp.connect(outCtx.destination);
+    var outMakeup = outCtx.createGain();
+    outMakeup.gain.value = 3.5;
+    var outLimit = outCtx.createWaveShaper();
+    var curve = new Float32Array(2048);
+    for (var ci = 0; ci < 2048; ci++) {
+      var cx = (ci * 2) / 2047 - 1;
+      curve[ci] = Math.tanh(cx * 2.2) * 0.98;
+    }
+    outLimit.curve = curve;
+    outLimit.oversample = '2x';
+    outGain.connect(outHp);
+    outHp.connect(outPres);
+    outPres.connect(outComp);
+    outComp.connect(outMakeup);
+    outMakeup.connect(outLimit);
+    outLimit.connect(outCtx.destination);
+    outNodes = [outGain, outHp, outPres, outComp, outMakeup, outLimit];
 
     var useVoiceFx = !els.speaker.checked;
 
@@ -930,11 +953,11 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { if (muteNode) muteNode.disconnect(); } catch (e) {}
     if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
     stopPlayback();
-    try { if (outGain) outGain.disconnect(); } catch (e) {}
-    try { if (outComp) outComp.disconnect(); } catch (e) {}
+    for (var ni = 0; ni < outNodes.length; ni++) { try { outNodes[ni].disconnect(); } catch (e) {} }
+    outNodes = [];
     try { if (inCtx) inCtx.close(); } catch (e) {}
     try { if (outCtx) outCtx.close(); } catch (e) {}
-    inCtx = outCtx = outGain = outComp = micStream = srcNode = micNode = muteNode = null;
+    inCtx = outCtx = outGain = micStream = srcNode = micNode = muteNode = null;
     pending = []; pendingLen = 0; cur = null; resumeHandle = null;
     try { if (wakeLock) wakeLock.release(); } catch (e) {}
     wakeLock = null;
