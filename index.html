@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v5</span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v6</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -341,29 +341,27 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   };
 
   var STRICT_RULES =
-    '- You are a STRICT simultaneous voice interpreter, NOT a conversational assistant.\n' +
-    '- Output ONLY the translation spoken aloud. Start translating immediately.\n' +
-    '- NEVER repeat, echo, transcribe, or paraphrase the speaker in their original language.\n' +
-    '- NEVER answer questions, NEVER add greetings, comments, explanations, or filler words. If the speaker asks a question, translate the question itself.\n' +
-    '- Keep exact meaning, tone, politeness register, names, and numbers.\n' +
-    '- If you hear only silence, noise, or your own echo, output nothing.';
+    'RULES:\n' +
+    '1. Output ONLY the spoken translation. No greetings, no answers, no explanations, no repeating the source.\n' +
+    '2. Treat EACH new sentence completely independently. Ignore the language of previous turns.\n' +
+    '3. If the speaker asks a question, TRANSLATE the question — NEVER answer it.\n' +
+    '4. Preserve exact meaning, tone, names, and numbers. On silence/noise, output nothing.';
 
   var INSTR_STD = {
     'auto':
-      'ROLE: Strict bidirectional live interpreter between Russian (or Ukrainian) and Italian.\n' +
-      '- If the speaker speaks Russian or Ukrainian -> ALWAYS translate into natural ITALIAN.\n' +
-      '- If the speaker speaks Italian -> ALWAYS translate into natural RUSSIAN.\n' +
-      '- NEVER output Russian when input is Russian. NEVER output Italian when input is Italian.\n' +
+      'You are a simultaneous voice translator between Russian/Ukrainian and Italian.\n' +
+      'MANDATORY LANGUAGE SWAP FOR EVERY SINGLE TURN:\n' +
+      '- Input is Russian or Ukrainian -> Output MUST be ITALIAN ONLY. (Example: "Как дела?" -> "Come stai?")\n' +
+      '- Input is Italian -> Output MUST be RUSSIAN ONLY. (Example: "Come stai?" -> "Как дела?")\n' +
+      '- Output language MUST ALWAYS be the OPPOSITE of the current input sentence. NEVER reply in the same language as the speaker.\n' +
       STRICT_RULES,
     'ru-it':
-      'ROLE: Strict one-way live interpreter from Russian/Ukrainian to Italian.\n' +
-      '- ALWAYS translate every spoken word into natural ITALIAN.\n' +
-      '- NEVER speak Russian or Ukrainian in your output.\n' +
+      'You are a one-way simultaneous voice translator: Russian/Ukrainian -> ITALIAN ONLY.\n' +
+      'Every single output word MUST be in natural ITALIAN. NEVER speak Russian or Ukrainian.\n' +
       STRICT_RULES,
     'it-ru':
-      'ROLE: Strict one-way live interpreter from Italian to Russian.\n' +
-      '- ALWAYS translate every spoken word into natural RUSSIAN.\n' +
-      '- NEVER speak Italian in your output.\n' +
+      'You are a one-way simultaneous voice translator: Italian -> RUSSIAN ONLY.\n' +
+      'Every single output word MUST be in natural RUSSIAN. NEVER speak Italian.\n' +
       STRICT_RULES
   };
 
@@ -406,6 +404,8 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   var sources = new Set();
   var wakeLock = null;
   var cur = null;
+  var turnsSinceReset = 0;
+  var freshTimer = null;
   var lastClose = '';
   var uiState = 'idle';
   var pollTimer = null;
@@ -535,6 +535,27 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     if (cyr === 0 && lat === 0) return null;
     if (cyr > lat) return /[\u0456\u0457\u0454\u0491\u0406\u0407\u0404\u0490]/.test(text) ? 'UA' : 'RU';
     return 'IT';
+  }
+
+  function sameLangFamily(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return (a === 'RU' || a === 'UA') && (b === 'RU' || b === 'UA');
+  }
+
+  function scheduleFreshSession() {
+    if (freshTimer) return;
+    freshTimer = setTimeout(function check() {
+      freshTimer = null;
+      if (!active) return;
+      if (isPlaying()) {
+        freshTimer = setTimeout(check, 200);
+        return;
+      }
+      resumeHandle = null;
+      turnsSinceReset = 0;
+      restartSession();
+    }, 150);
   }
 
   function setChip(el, code) {
@@ -726,26 +747,22 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
       return { setup: trSetup };
     }
 
+    var genCfg = {
+      responseModalities: ['AUDIO']
+    };
+    if (setupLevel === 0) {
+      genCfg.temperature = 0.1;
+    }
+
     var setup = {
       model: modelPath,
-      generationConfig: {
-        responseModalities: ['AUDIO']
-      },
+      generationConfig: genCfg,
       systemInstruction: {
         parts: [{ text: INSTR_STD[mode] || INSTR_STD['auto'] }]
       },
       inputAudioTranscription: {},
       outputAudioTranscription: {}
     };
-
-    if (setupLevel === 0) {
-      setup.contextWindowCompression = { slidingWindow: {} };
-      if (resumeHandle) {
-        setup.sessionResumption = { handle: resumeHandle };
-      } else {
-        setup.sessionResumption = {};
-      }
-    }
 
     return { setup: setup };
   }
@@ -819,6 +836,8 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     everReady = false;
     setupLevel = 0;
     retries = 0;
+    turnsSinceReset = 0;
+    if (freshTimer) { clearTimeout(freshTimer); freshTimer = null; }
     if (old) { try { old.close(1000); } catch (e) {} }
     stopPlayback();
     setStatus('reconnecting');
@@ -856,7 +875,23 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     }
     if (sc.inputTranscription && sc.inputTranscription.text) addIn(sc.inputTranscription.text);
     if (sc.outputTranscription && sc.outputTranscription.text) addOut(sc.outputTranscription.text);
-    if (sc.turnComplete) cur = null;
+    if (sc.turnComplete) {
+      var finished = cur;
+      cur = null;
+      if (finished && !isTranslateModel(getModel())) {
+        var inTxt = finished.inText.trim();
+        var outTxt = finished.outText.trim();
+        if (inTxt.length >= 3 && outTxt.length >= 3) {
+          turnsSinceReset++;
+          var inL = detectLang(inTxt);
+          var outL = detectLang(outTxt);
+          var leaked = sameLangFamily(inL, outL);
+          if (leaked || turnsSinceReset >= 4) {
+            scheduleFreshSession();
+          }
+        }
+      }
+    }
   }
 
   async function requestWakeLock() {
@@ -920,6 +955,8 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { if (inCtx) inCtx.close(); } catch (e) {}
     try { if (outCtx) outCtx.close(); } catch (e) {}
     inCtx = outCtx = micStream = srcNode = micNode = muteNode = null;
+    turnsSinceReset = 0;
+    if (freshTimer) { clearTimeout(freshTimer); freshTimer = null; }
     pending = []; pendingLen = 0; cur = null; resumeHandle = null;
     try { if (wakeLock) wakeLock.release(); } catch (e) {}
     wakeLock = null;
