@@ -244,7 +244,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 <body>
 <div class="app">
   <header class="top">
-    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v7</span></h1>
+    <h1>Анін перекладач <span class="pair"><b class="lang ru">RU</b> &#8644; <b class="lang it">IT</b></span> <span style="font-size:.6rem;color:var(--muted);font-weight:500">v8</span></h1>
     <div class="status" id="status" data-state="idle" role="status" aria-live="polite"><i></i><span id="statusText">Вимкнено</span></div>
   </header>
 
@@ -410,6 +410,11 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   var cur = null;
   var turnsSinceReset = 0;
   var freshTimer = null;
+  var gateState = 'idle';
+  var gateBuf = [];
+  var gateTimer = null;
+  var retryInFlight = false;
+  var lastRetryText = '';
   var lastClose = '';
   var uiState = 'idle';
   var pollTimer = null;
@@ -627,9 +632,13 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
   function addOut(text) {
     if (!cur) cur = newCard();
     cur.outStarted = true;
+    if (gateState === 'drop') return;
     cur.outText += text;
-    cur.dst.textContent = cur.outText.trim();
-    scrollDown();
+    evaluateGate();
+    if (gateState !== 'drop') {
+      cur.dst.textContent = cur.outText.trim();
+      scrollDown();
+    }
   }
 
   // ---- playback ----
@@ -659,6 +668,75 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     sources.clear();
     nextTime = 0;
     muteUntil = 0;
+  }
+
+  function clearGate() {
+    if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+    gateState = 'idle';
+    gateBuf = [];
+  }
+
+  function releaseGate() {
+    if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+    if (gateState !== 'hold') return;
+    gateState = 'pass';
+    var q = gateBuf;
+    gateBuf = [];
+    for (var i = 0; i < q.length; i++) playPcm(q[i]);
+  }
+
+  function getExpectedTargetLang() {
+    var mode = getMode();
+    if (mode === 'ru-it') return 'IT';
+    if (mode === 'it-ru') return 'RU';
+    var srcTxt = (cur && cur.inText.trim()) ? cur.inText.trim() : lastRetryText;
+    var inL = detectLang(srcTxt);
+    if (!inL) return null;
+    return inL === 'IT' ? 'RU' : 'IT';
+  }
+
+  function countLetters(txt) {
+    var m = txt.match(/[A-Za-z\u00C0-\u00FF\u0400-\u04FF]/g);
+    return m ? m.length : 0;
+  }
+
+  function evaluateGate() {
+    if (isTranslateModel(getModel())) { releaseGate(); return; }
+    if (gateState === 'drop' || !cur) return;
+    var expected = getExpectedTargetLang();
+    if (!expected) return;
+    var outTxt = cur.outText.trim();
+    if (countLetters(outTxt) < 3) return;
+    var outL = detectLang(outTxt);
+    if (!outL) return;
+    var ok = (expected === 'IT') ? (outL === 'IT') : (outL === 'RU' || outL === 'UA');
+    if (ok) {
+      releaseGate();
+    } else {
+      if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+      gateState = 'drop';
+      gateBuf = [];
+      stopPlayback();
+      var srcTxt = cur.inText.trim() || lastRetryText;
+      if (!retryInFlight && srcTxt.length >= 2) {
+        cur._needsRetry = true;
+        cur._retryTarget = expected;
+        cur._retrySource = srcTxt;
+        cur.dst.textContent = 'Перекладаю…';
+      }
+    }
+  }
+
+  function handleAudioChunk(b64) {
+    if (isTranslateModel(getModel())) { playPcm(b64); return; }
+    if (gateState === 'drop') return;
+    if (gateState === 'pass') { playPcm(b64); return; }
+    if (gateState === 'idle') {
+      gateState = 'hold';
+      gateTimer = setTimeout(releaseGate, 650);
+    }
+    gateBuf.push(b64);
+    evaluateGate();
   }
 
   // ---- microphone ----
@@ -870,7 +948,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     everReady = false;
     setupLevel = 0;
     retries = 0;
-    turnsSinceReset = 0;
+    turnsSinceReset = 0; clearGate(); retryInFlight = false; lastRetryText = '';
     if (freshTimer) { clearTimeout(freshTimer); freshTimer = null; }
     if (old) { try { old.close(1000); } catch (e) {} }
     stopPlayback();
@@ -907,29 +985,61 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 
     var sc = msg.serverContent;
     if (!sc) return;
-    if (sc.interrupted) stopPlayback();
+    if (sc.interrupted) {
+      clearGate();
+      stopPlayback();
+    }
     if (sc.modelTurn && sc.modelTurn.parts) {
       for (var i = 0; i < sc.modelTurn.parts.length; i++) {
         var p = sc.modelTurn.parts[i];
-        if (p.inlineData && p.inlineData.data) playPcm(p.inlineData.data);
+        if (p.inlineData && p.inlineData.data) handleAudioChunk(p.inlineData.data);
       }
     }
     if (sc.inputTranscription && sc.inputTranscription.text) addIn(sc.inputTranscription.text);
     if (sc.outputTranscription && sc.outputTranscription.text) addOut(sc.outputTranscription.text);
     if (sc.turnComplete) {
+      if (gateState === 'hold') {
+        evaluateGate();
+        if (gateState === 'hold') releaseGate();
+      }
       var finished = cur;
+      clearGate();
+      if (finished && finished._needsRetry && !retryInFlight && finished._retrySource && ws && ws.readyState === 1) {
+        retryInFlight = true;
+        lastRetryText = finished._retrySource;
+        finished._needsRetry = false;
+        finished.outText = '';
+        finished.outStarted = false;
+        cur = finished;
+        var targetName = (finished._retryTarget === 'IT') ? 'ITALIAN' : 'RUSSIAN';
+        try {
+          ws.send(JSON.stringify({
+            clientContent: {
+              turns: [{
+                role: 'user',
+                parts: [{
+                  text: 'Translate strictly into ' + targetName + ' ONLY. Speak ONLY the ' + targetName + ' translation, nothing else: ' + finished._retrySource
+                }]
+              }],
+              turnComplete: true
+            }
+          }));
+        } catch (e) {
+          retryInFlight = false;
+          cur = null;
+        }
+        return;
+      }
       cur = null;
+      var wasRetry = retryInFlight;
+      retryInFlight = false;
+      lastRetryText = '';
       if (finished && !isTranslateModel(getModel())) {
         var inTxt = finished.inText.trim();
         var outTxt = finished.outText.trim();
         if (inTxt.length >= 2 && outTxt.length >= 2) {
           turnsSinceReset++;
-          var inL = detectLang(inTxt);
-          var outL = detectLang(outTxt);
-          var leaked = sameLangFamily(inL, outL);
-          if (leaked) {
-            scheduleFreshSession(true);
-          } else if (turnsSinceReset >= 10) {
+          if (wasRetry || turnsSinceReset >= 10) {
             scheduleFreshSession(false);
           }
         }
@@ -998,7 +1108,7 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
     try { if (inCtx) inCtx.close(); } catch (e) {}
     try { if (outCtx) outCtx.close(); } catch (e) {}
     inCtx = outCtx = micStream = srcNode = micNode = muteNode = null;
-    turnsSinceReset = 0;
+    turnsSinceReset = 0; clearGate(); retryInFlight = false; lastRetryText = '';
     resampleCarry = 0; resamplePrev = 0; preRoll = []; lastVoiceTs = 0;
     if (freshTimer) { clearTimeout(freshTimer); freshTimer = null; }
     pending = []; pendingLen = 0; cur = null; resumeHandle = null;
